@@ -1,0 +1,5 @@
+Recording: 2ef72d3d-5f32-4a74-aaf9-92c1d1e50a39
+
+[0.00 - 2.00] Speaker 1: Hello
+[2.00 - 4.00] Speaker 1: How are you?
+[4.00 - 6.00] Speaker 1: Hi, Hi, Hi

@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Voice Recorder</title>
+  <style>
+    :root { color-scheme: light; font: 16px/1.5 system-ui, sans-serif; color: #1e293b; background: #f5f7fb; }
+    * { box-sizing: border-box; }
+    body { max-width: 760px; margin: 0 auto; padding: 40px 20px; }
+    h1 { margin: 0 0 6px; font-size: 1.8rem; }
+    p { color: #64748b; margin: 0 0 22px; }
+    section { background: white; border: 1px solid #e2e8f0; border-radius: 12px; padding: 22px; margin: 16px 0; }
+    .controls { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+    button { border: 0; border-radius: 8px; padding: 10px 16px; background: #2563eb; color: white; font: inherit; cursor: pointer; }
+    button:disabled { opacity: .5; cursor: default; }
+    #stop { background: #dc2626; }
+    #status { min-height: 24px; color: #475569; }
+    audio { display: block; width: 100%; margin: 14px 0; }
+    .segment { border-top: 1px solid #e2e8f0; padding: 12px 0; }
+    .time { color: #64748b; font-variant-numeric: tabular-nums; font-size: .9rem; }
+    .speaker { font-weight: 650; margin-right: 8px; }
+    .rename { display: flex; gap: 8px; margin: 10px 0 4px; }
+    input { min-width: 0; border: 1px solid #cbd5e1; border-radius: 7px; padding: 8px 10px; font: inherit; }
+    .rename input { flex: 1; }
+    .rename button { padding: 7px 12px; }
+    a { color: #2563eb; margin-right: 16px; }
+    .muted { color: #64748b; font-size: .9rem; }
+    .notes-list { margin: 6px 0 18px; padding-left: 22px; }
+    @media (max-width: 500px) { body { padding: 24px 14px; } section { padding: 16px; } }
+  </style>
+</head>
+<body>
+  <h1>Voice Recorder</h1>
+  <p>Record audio in your browser. When you stop, it is saved locally and transcribed automatically.</p>
+  <section>
+    <div class="controls">
+      <button id="start">Start recording</button>
+      <button id="stop" disabled>Stop recording</button>
+      <span id="status" role="status">Ready</span>
+    </div>
+    <p class="muted" style="margin:12px 0 0">Your browser will ask for microphone access when you start.</p>
+  </section>
+  <section id="result" hidden>
+    <h2 style="margin:0;font-size:1.2rem">Recording</h2>
+    <audio id="player" controls></audio>
+    <div id="downloads"></div>
+    <h2 style="font-size:1.2rem;margin:24px 0 8px">Transcript</h2>
+    <div id="speakers"></div>
+    <div id="transcript"></div>
+    <h2 style="font-size:1.2rem;margin:24px 0 8px">Meeting notes</h2>
+    <p class="muted">The transcript is sent to Gemini for this step. The free tier may use submitted content to improve Google products.</p>
+    <button id="analyze">Generate meeting notes</button>
+    <div id="notes" style="margin-top:16px"></div>
+  </section>
+  <script>
+    const startButton = document.querySelector('#start');
+    const stopButton = document.querySelector('#stop');
+    const status = document.querySelector('#status');
+    const resultBox = document.querySelector('#result');
+    const analyzeButton = document.querySelector('#analyze');
+    let currentRecordingId;
+    let recorder;
+    let stream;
+    let chunks = [];
+
+    function formatTime(seconds) {
+      const minutes = Math.floor(seconds / 60);
+      return `${String(minutes).padStart(2, '0')}:${(seconds % 60).toFixed(1).padStart(4, '0')}`;
+    }
+
+    startButton.addEventListener('click', async () => {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const type = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'].find(MediaRecorder.isTypeSupported);
+        recorder = new MediaRecorder(stream, type ? { mimeType: type } : undefined);
+        chunks = [];
+        recorder.ondataavailable = event => { if (event.data.size) chunks.push(event.data); };
+        recorder.onstop = uploadRecording;
+        recorder.start();
+        startButton.disabled = true;
+        stopButton.disabled = false;
+        status.textContent = 'Recording…';
+      } catch (error) {
+        status.textContent = `Could not start recording: ${error.message}`;
+      }
+    });
+
+    stopButton.addEventListener('click', () => {
+      if (recorder?.state === 'recording') recorder.stop();
+      stream?.getTracks().forEach(track => track.stop());
+      startButton.disabled = false;
+      stopButton.disabled = true;
+      status.textContent = 'Uploading and transcribing…';
+    });
+
+    async function uploadRecording() {
+      const mime = recorder.mimeType || 'audio/webm';
+      const extension = mime.includes('mp4') ? 'mp4' : 'webm';
+      const audio = new Blob(chunks, { type: mime });
+      const form = new FormData();
+      form.append('audio', audio, `recording.${extension}`);
+      try {
+        const response = await fetch('/recordings', { method: 'POST', body: form });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.detail || 'Upload failed');
+        showRecording(data);
+        status.textContent = data.diarization_enabled
+          ? 'Done. Audio and transcript saved locally.'
+          : 'Done. Transcript saved. Diarization is not configured, so speaker labels are approximate.';
+      } catch (error) {
+        status.textContent = `Could not process recording: ${error.message}`;
+      }
+    }
+
+    function showRecording(data) {
+      resultBox.hidden = false;
+      currentRecordingId = data.id;
+      document.querySelector('#notes').replaceChildren();
+      analyzeButton.disabled = false;
+      document.querySelector('#player').src = `/recordings/${data.id}/audio`;
+      const downloads = document.querySelector('#downloads');
+      downloads.replaceChildren();
+      for (const [label, format] of [['Download text', 'txt'], ['Download JSON', 'json']]) {
+        const link = document.createElement('a');
+        link.href = `/recordings/${data.id}/transcript/${format}`;
+        link.download = `${data.id}.${format}`;
+        link.textContent = label;
+        downloads.append(link);
+      }
+      renderTranscript(data);
+    }
+
+    analyzeButton.addEventListener('click', async () => {
+      if (!currentRecordingId) return;
+      analyzeButton.disabled = true;
+      status.textContent = 'Generating meeting notes…';
+      try {
+        const response = await fetch(`/recordings/${currentRecordingId}/analysis`, { method: 'POST' });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.detail || 'Analysis failed');
+        renderNotes(data.notes, currentRecordingId);
+        status.textContent = 'Meeting notes saved locally.';
+      } catch (error) {
+        status.textContent = `Could not generate notes: ${error.message}`;
+        analyzeButton.disabled = false;
+      }
+    });
+
+    function renderNotes(notes, recordingId) {
+      const container = document.querySelector('#notes');
+      container.replaceChildren();
+      const summary = document.createElement('p');
+      summary.textContent = notes.summary;
+      container.append(summary);
+      const groups = [
+        ['Key discussion points', notes.key_points],
+        ['Decisions made', notes.decisions],
+        ['Action items and owners', notes.action_items.map(item => `${item.action} — ${item.owner || 'Unassigned'}`)],
+        ['Unresolved questions', notes.unresolved_questions]
+      ];
+      for (const [title, items] of groups) {
+        const heading = document.createElement('h3');
+        heading.textContent = title;
+        const list = document.createElement('ul');
+        list.className = 'notes-list';
+        for (const item of items) {
+          const entry = document.createElement('li');
+          entry.textContent = item;
+          list.append(entry);
+        }
+        if (!items.length) {
+          const entry = document.createElement('li');
+          entry.textContent = 'None identified';
+          list.append(entry);
+        }
+        container.append(heading, list);
+      }
+      for (const [label, format] of [['Download notes (Markdown)', 'md'], ['Download notes (JSON)', 'json']]) {
+        const link = document.createElement('a');
+        link.href = `/recordings/${recordingId}/analysis/${format}`;
+        link.download = `${recordingId}.summary.${format}`;
+        link.textContent = label;
+        container.append(link);
+      }
+    }
+
+    function renderTranscript(data) {
+      const speakers = document.querySelector('#speakers');
+      const transcript = document.querySelector('#transcript');
+      speakers.replaceChildren();
+      transcript.replaceChildren();
+      for (const [speakerId, speakerName] of Object.entries(data.speakers)) {
+        const form = document.createElement('form');
+        form.className = 'rename';
+        const input = document.createElement('input');
+        input.value = speakerName;
+        input.setAttribute('aria-label', `Name for ${speakerId}`);
+        const button = document.createElement('button');
+        button.type = 'submit';
+        button.textContent = 'Rename';
+        form.append(input, button);
+        form.addEventListener('submit', async event => {
+          event.preventDefault();
+          button.disabled = true;
+          try {
+            const response = await fetch(`/recordings/${data.id}/speakers`, {
+              method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ speaker_id: speakerId, name: input.value })
+            });
+            const updated = await response.json();
+            if (!response.ok) throw new Error(updated.detail || 'Rename failed');
+            data.speakers = updated.speakers;
+            renderTranscript(data);
+            status.textContent = 'Speaker name updated.';
+          } catch (error) {
+            status.textContent = error.message;
+            button.disabled = false;
+          }
+        });
+        speakers.append(form);
+      }
+      for (const segment of data.segments) {
+        const row = document.createElement('div');
+        row.className = 'segment';
+        const time = document.createElement('div');
+        time.className = 'time';
+        time.textContent = `${formatTime(segment.start)} – ${formatTime(segment.end)}`;
+        const line = document.createElement('div');
+        const speaker = document.createElement('span');
+        speaker.className = 'speaker';
+        speaker.textContent = `${data.speakers[segment.speaker] || segment.speaker}:`;
+        line.append(speaker, document.createTextNode(segment.text));
+        row.append(time, line);
+        transcript.append(row);
+      }
+    }
+  </script>
+</body>
+</html>

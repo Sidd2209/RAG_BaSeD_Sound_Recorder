@@ -1,0 +1,29 @@
+{
+  "id": "2ef72d3d-5f32-4a74-aaf9-92c1d1e50a39",
+  "audio_file": "2ef72d3d-5f32-4a74-aaf9-92c1d1e50a39.webm",
+  "language": "en",
+  "segments": [
+    {
+      "start": 0.0,
+      "end": 2.0,
+      "speaker": "Speaker 1",
+      "text": "Hello"
+    },
+    {
+      "start": 2.0,
+      "end": 4.0,
+      "speaker": "Speaker 1",
+      "text": "How are you?"
+    },
+    {
+      "start": 4.0,
+      "end": 6.0,
+      "speaker": "Speaker 1",
+      "text": "Hi, Hi, Hi"
+    }
+  ],
+  "speakers": {
+    "Speaker 1": "Speaker 1"
+  },
+  "diarization_enabled": false
+}
